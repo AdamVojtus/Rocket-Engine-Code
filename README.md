@@ -109,4 +109,4 @@ The `Onboard` project contains `diagram.json`. Wokwi (VS Code extension) uses `w
 
 ## Author
 
-Adam Vojtuš (Scintilla).
+Adam Vojtuš.
