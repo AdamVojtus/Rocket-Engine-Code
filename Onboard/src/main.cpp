@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include "control.cpp"
 #include <HX711.h>
 TaskHandle_t CriticalTask;
 HX711 scale;
@@ -20,6 +19,7 @@ unsigned long timePast = 0;
 unsigned long timePastCombustion = 0;
 unsigned long timeSinceIngnition = 0;
 char incomingByte;
+char buttonStandpoint;
 bool abortActivated = false;
 bool thrustIsActive = true;
 bool pressureGrowth = false;
@@ -109,7 +109,7 @@ telemetryData sendTelemetry()
 
 PressureCombustionSensorStatus combustionPressureSensorInitialization()
 {
-  telemetryData currentData = sendTelemetry();
+  currentData = sendTelemetry();
 
   if (currentData.combustionPressureRaw < 200 ) return SENSOR_DISCONNECTED_COMBUSTION_BAROMETER;
   if (currentData.combustionPressureRaw > 4090) return SENSOR_OVERFLOW_COMBUSTION_BAROMETER;
@@ -122,7 +122,7 @@ PressureCombustionSensorStatus combustionPressureSensorInitialization()
 
 PressureSensorStatus pressureSensorInitialization()
 {
-  telemetryData currentData = sendTelemetry();
+  currentData = sendTelemetry();
 
   if (currentData.pressureRaw < 200) return SENSOR_DISCONNECTED_BAROMETER;
   if (currentData.pressureRaw > 4090) return SENSOR_OVERFLOW_BAROMETER;
@@ -135,7 +135,7 @@ PressureSensorStatus pressureSensorInitialization()
 
 ForceSensorStatus forceSensorStatusInitialization()
 {
-  telemetryData currentData = sendTelemetry();
+  currentData = sendTelemetry();
 
   if (scale.is_ready())
   {
@@ -187,7 +187,7 @@ CommunicationStatus communicationChannelInitialization()
 
 BatteryStatus batteryStatusInitialization()
 {
-  telemetryData currentData = sendTelemetry();
+  currentData = sendTelemetry();
 
   if (currentData.batteryPercentage >= 80)
   {
@@ -208,7 +208,6 @@ FlightState checkInitialization()
   return STATE_IDLE;
 }
 
-
 void openValve()
 {
   digitalWrite(VALVE1, HIGH);
@@ -225,6 +224,7 @@ void ignite()
 {
   if (currentState == STATE_ARMED)
   {
+    currentState = STATE_IGNITION;
     openValve();
     digitalWrite(IGNITER, HIGH);
   }
@@ -251,6 +251,12 @@ void setup() {
   scale.begin(DOUT, CLK);
   scale.set_scale(2280.f);
   scale.tare();
+  pinMode(VALVE1, OUTPUT);
+  pinMode(VALVE2, OUTPUT);
+  pinMode(IGNITER, OUTPUT);
+  digitalWrite(VALVE1, LOW);
+  digitalWrite(VALVE2, LOW);
+  digitalWrite(IGNITER, LOW);
 
   xTaskCreatePinnedToCore(
         loopCritical,
@@ -265,13 +271,12 @@ void setup() {
 
 void loopCritical(void * pvParameters) {
   for (;;) {
-    button_state = digitalRead(START_PIN);
-    button_state1 = digitalRead(STOP_PIN);
-    if (button_state == LOW)
+    buttonStandpoint = Serial.read();
+    if (buttonStandpoint == 'S')
     {
       ignite();
     }
-    else if (button_state1 == LOW)
+    else if (buttonStandpoint == 'A')
     {
       stop();
     }
@@ -314,9 +319,9 @@ void loopCritical(void * pvParameters) {
     }
 
     incomingByte = Serial1.read();
-    if (incomingByte != 'O' || incomingByte != -1)
+    if (incomingByte != 'O')
     {
-      if (millis() - lastAttempt >= 500) 
+      if (millis() - lastAttempt >= 100) 
       {
         lastAttempt = millis();
         stop();
@@ -335,11 +340,10 @@ void loopCritical(void * pvParameters) {
 
 void loop() {
   currentData = sendTelemetry();
-  button_state = digitalRead(START_PIN);
-  if (button_state == LOW)
+  buttonStandpoint = Serial.read();
+  if (buttonStandpoint == 'S')
   {
     currentState = STATE_IGNITION;
-    currentState = STATE_BURN;
   }
 
   if (abortActivated == true)
@@ -347,7 +351,7 @@ void loop() {
     currentState = STATE_ABORT;
   }
 
-  if (incomingByte != 'O' || incomingByte != -1)
+  if (incomingByte != 'O')
   {
     if (millis() - lastAttempt >= 500) 
     {

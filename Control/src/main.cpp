@@ -8,6 +8,8 @@
 int button_state = 0;
 int button_state1 = 0;
 unsigned long timePing = 0;
+unsigned long lastAttempt = 0;
+char incomingByte;
 
 enum CommunicationStatusControl {
     COMMUNICATION_LOST_CONTROL,
@@ -22,7 +24,6 @@ CommunicationStatusControl communicationChannelInitializationControl()
     incomingByte = Serial.read();
     if (incomingByte == 'O')
     {
-      initiliazedCounter++;
       return COMMUNICATION_ESTABLISHED_CONTROL;
     }
     else
