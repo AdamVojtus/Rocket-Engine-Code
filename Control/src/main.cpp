@@ -1,15 +1,38 @@
 #include <Arduino.h>
-#define TXD1 19
-#define RXD1 21
-
-#define START_PIN  32
-#define STOP_PIN  33
+#define TXD1 17
+#define RXD1 16
 
 int button_state = 0;
 int button_state1 = 0;
 unsigned long timePing = 0;
 unsigned long lastAttempt = 0;
-char incomingByte;
+int incomingByte;
+const uint32_t DEBOUNCE_MS = 20;
+
+struct Button {
+  uint8_t pin;
+  bool stable = HIGH;      // prijatý (čistý) stav, INPUT_PULLUP: HIGH = nestlačené
+  bool lastRaw = HIGH;     // posledné surové čítanie
+  uint32_t changedAt = 0;  // kedy sa surové čítanie naposledy zmenilo
+
+  explicit Button(uint8_t pin) : pin(pin) {}
+};
+
+Button btnStart{ 33 };   // pin 33
+Button btnAbort{ 25 };   // pin 25
+
+bool buttonPressed(Button &b, uint32_t now) {
+  bool raw = digitalRead(b.pin);
+  if (raw != b.lastRaw) {
+    b.lastRaw = raw;
+    b.changedAt = now;
+  }
+  if ((now - b.changedAt) >= DEBOUNCE_MS && raw != b.stable) {
+    b.stable = raw;
+    return b.stable == LOW;
+  }
+  return false;
+}
 
 enum CommunicationStatusControl {
     COMMUNICATION_LOST_CONTROL,
@@ -21,8 +44,8 @@ CommunicationStatusControl communicationChannelInitializationControl()
 {
   if (Serial1.available()) 
   {
-    incomingByte = Serial.read();
-    if (incomingByte == 'O')
+    incomingByte = Serial1.read();
+    if (incomingByte == 1)
     {
       return COMMUNICATION_ESTABLISHED_CONTROL;
     }
@@ -50,17 +73,30 @@ CommunicationStatusControl communicationChannelInitializationControl()
 void setup()
 {
   Serial.begin(115200);
-  Serial1.begin(9600, SERIAL_8N1, RXD1, TXD1);
+  Serial1.begin(115200, SERIAL_8N1, RXD1, TXD1);
   analogSetAttenuation(ADC_11db);
-  pinMode(START_PIN, INPUT_PULLUP);
-  pinMode(STOP_PIN, INPUT_PULLUP);
+  pinMode(btnStart.pin, INPUT_PULLUP);
+  pinMode(btnAbort.pin, INPUT_PULLUP);
+
+  communicationChannelInitializationControl();
 }
 
 void loop()
 {
-  if (millis() - timePing == 100)
+  uint32_t now = millis();
+
+  if (now - timePing >= 100)
   {
-    Serial.println('O');
+    timePing = now;
+    Serial.println(1);
   }
-  timePing = millis();
+
+  if (buttonPressed(btnStart, now)) 
+  {
+    Serial1.print(2);
+  }
+  if (buttonPressed(btnAbort, now)) 
+  {
+    Serial1.print(3);
+  }
 }

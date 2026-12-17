@@ -12,28 +12,32 @@ const float V_MIN = 0.33f;          // Voltage at minimum pressure (V)
 const float V_MAX = 2.97f;          // Voltage at maximum pressure (V)
 const float P_MIN_PA = 0.0f;        // Minimum pressure in Pascals
 const float P_MAX_PA = 1000000.0f;  // Maximum pressure in Pascals (10 bar = 1,00
-const int initializedCounterMax = 5;
 const int countOfStampsForConfirmation = 2;
 unsigned long lastAttempt = 0;
+unsigned long lastHeartbeatMs = 0;
 unsigned long timePast = 0;
 unsigned long timePastCombustion = 0;
 unsigned long timeSinceIngnition = 0;
-char incomingByte;
-char buttonStandpoint;
+int incomingByte;
+int buttonStandpoint;
 bool abortActivated = false;
 bool thrustIsActive = true;
 bool pressureGrowth = false;
 bool combustionPressureGrwoth = false;
-int initiliazedCounter = 0;
+bool pressureCombOk = false;
+bool pressureOk = false;
+bool forceOk = false;
+bool commOk = false;
+bool batteryOk = false;
 
-#define TXD1 19
-#define RXD1 21
-#define DOUT 16
-#define CLK  17
-#define PIN_BATTERY 13
-#define VALVE1 27
-#define VALVE2 14
-#define IGNITER 12
+#define TXD1 16
+#define RXD1 17
+#define DOUT 21
+#define CLK  22
+#define PIN_BATTERY 35
+#define VALVE1 25
+#define VALVE2 26
+#define IGNITER 13
 
 enum FlightState {
     STATE_IDLE,
@@ -92,12 +96,12 @@ CommunicationStatus currentStatus = COMMUNICATION_PENDING;
 
 telemetryData sendTelemetry()
 {
-  currentData.pressureRaw = analogRead(20);
-  currentData.pressureVoltage = (currentData.pressureRaw / 4095.0f) * 1000.0f;
+  currentData.pressureRaw = analogRead(36);
+  currentData.pressureVoltage = (currentData.pressureRaw / 4095.0f) * 3.3f;
   currentData.pressure = ((currentData.pressureVoltage - V_MIN) / (V_MAX - V_MIN)) * (P_MAX_PA - P_MIN_PA) + P_MIN_PA;
   if (thrustIsActive != false) currentData.thrust = scale.get_units(4);
-  currentData.combustionPressureRaw = analogRead(21);
-  currentData.combustionPressureVoltage = (currentData.combustionPressureRaw / 4095.0f) * 1000.0f;
+  currentData.combustionPressureRaw = analogRead(34);
+  currentData.combustionPressureVoltage = (currentData.combustionPressureRaw / 4095.0f) * 3.3f;
   currentData.combustionPressure = ((currentData.combustionPressureVoltage - V_MIN) / (V_MAX - V_MIN)) * (P_MAX_PA - P_MIN_PA) + P_MIN_PA;
   currentData.rawVoltage = analogReadMilliVolts(PIN_BATTERY);
   currentData.batteryVoltage = (currentData.rawVoltage / 1000.0) * 1.27;
@@ -109,26 +113,22 @@ telemetryData sendTelemetry()
 
 PressureCombustionSensorStatus combustionPressureSensorInitialization()
 {
-  currentData = sendTelemetry();
-
   if (currentData.combustionPressureRaw < 200 ) return SENSOR_DISCONNECTED_COMBUSTION_BAROMETER;
   if (currentData.combustionPressureRaw > 4090) return SENSOR_OVERFLOW_COMBUSTION_BAROMETER;
   else 
   {
-    initiliazedCounter++;
+    pressureCombOk = true;
     return SENSOR_OK_COMBUSTION_BAROMETER;
   }
 }
 
 PressureSensorStatus pressureSensorInitialization()
 {
-  currentData = sendTelemetry();
-
   if (currentData.pressureRaw < 200) return SENSOR_DISCONNECTED_BAROMETER;
   if (currentData.pressureRaw > 4090) return SENSOR_OVERFLOW_BAROMETER;
   else 
   {
-    initiliazedCounter++;
+    pressureOk = true;
     return SENSOR_OK_BAROMETER;
   }
 }
@@ -139,7 +139,7 @@ ForceSensorStatus forceSensorStatusInitialization()
 
   if (scale.is_ready())
   {
-    initiliazedCounter++;
+    forceOk = true;
     return SENSOR_OK_NEWTONMETER;
   }
   else 
@@ -150,14 +150,14 @@ ForceSensorStatus forceSensorStatusInitialization()
 
 CommunicationStatus communicationChannelInitialization()
 {
-  Serial1.println('O');
+  Serial1.println(1);
 
   if (Serial1.available()) 
   {
-    incomingByte = Serial.read();
-    if (incomingByte == 'O')
+    incomingByte = Serial1.read();
+    if (incomingByte == 1)
     {
-      initiliazedCounter++;
+      commOk = true;
       return COMMUNICATION_ESTABLISHED;
     }
     else
@@ -187,11 +187,9 @@ CommunicationStatus communicationChannelInitialization()
 
 BatteryStatus batteryStatusInitialization()
 {
-  currentData = sendTelemetry();
-
   if (currentData.batteryPercentage >= 80)
   {
-    initiliazedCounter++;
+    batteryOk = true;
     return BATTERY_OK;
   }
   else return BATTERY_LOW;
@@ -199,7 +197,7 @@ BatteryStatus batteryStatusInitialization()
 
 FlightState checkInitialization()
 {
-  if (initiliazedCounter >= initializedCounterMax)
+  if (pressureCombOk == true && pressureOk == true && forceOk == true && commOk == true && batteryOk == true)
   {
     currentState = STATE_ARMED;
     return STATE_ARMED;
@@ -227,6 +225,11 @@ void ignite()
     currentState = STATE_IGNITION;
     openValve();
     digitalWrite(IGNITER, HIGH);
+    timeSinceIngnition = millis();
+    if (millis() - timeSinceIngnition >= 1000)
+    {
+      currentState = STATE_BURN;
+    }
   }
 }
 
@@ -234,15 +237,91 @@ void stop()
 {
   closeValve();
   digitalWrite(IGNITER, LOW);
-
-   if (millis() - lastAttempt >= 500) {
-        lastAttempt = millis();
-        closeValve();
-    }
-
-    lastAttempt = 0;
+  lastAttempt = 0;
   abortActivated = true;
 }
+
+void loopCritical(void * pvParameters) {
+  for (;;) {
+    buttonStandpoint = Serial.read();
+    if (buttonStandpoint == 2)
+    {
+      ignite();
+    }
+    else if (buttonStandpoint == 3)
+    {
+      stop();
+    }
+
+    currentData = sendTelemetry();
+
+    if (currentData.combustionPressure >= 1100000)
+    {
+      if (!combustionPressureGrwoth)
+      {
+        timePastCombustion = millis();
+        combustionPressureGrwoth = true;
+      }
+
+      if (millis() - timePastCombustion >= 30 && currentData.combustionPressure >= 1220000)
+      { 
+        stop();
+        combustionPressureGrwoth = false;
+      }
+    }
+    else combustionPressureGrwoth = false;
+
+    if (currentData.pressure >= 240000)
+    {
+      if (!pressureGrowth)
+      {
+        timePast = millis();
+        pressureGrowth = true;
+      }
+
+      if (millis() - timePast >= 30 && currentData.pressure >= 2.4)
+      {
+        stop();
+        pressureGrowth = false;
+      }
+    }
+
+    incomingByte = Serial1.read();
+    if (incomingByte == 1)
+    {
+      lastHeartbeatMs = millis();
+
+      if (millis() - lastHeartbeatMs >= 500)
+      {
+        stop();
+      }
+    }
+
+    if (millis() - timeSinceIngnition >= 30000)
+    {
+      stop();
+    }
+
+    if (abortActivated == true)
+    {
+      currentState = STATE_ABORT;
+    }
+
+    if (incomingByte == 1)
+    {
+      lastHeartbeatMs = millis();
+
+      if (millis() - lastHeartbeatMs >= 500)
+      {
+        currentStatus = COMMUNICATION_LOST;
+      }
+    }
+    else currentStatus = COMMUNICATION_ESTABLISHED;
+
+    vTaskDelay(5 / portTICK_PERIOD_MS); 
+  }
+}
+
 
 void setup() {
   Serial.begin(115200);
@@ -269,98 +348,7 @@ void setup() {
   );
 }
 
-void loopCritical(void * pvParameters) {
-  for (;;) {
-    buttonStandpoint = Serial.read();
-    if (buttonStandpoint == 'S')
-    {
-      ignite();
-    }
-    else if (buttonStandpoint == 'A')
-    {
-      stop();
-    }
-
-    currentData = sendTelemetry();
-    if (millis() >= 50 && currentData.thrust <= 0)
-    {
-      thrustIsActive = false;
-    }
-
-    if (currentData.combustionPressure >= 11)
-    {
-      if (!combustionPressureGrwoth)
-      {
-        timePastCombustion = millis();
-        combustionPressureGrwoth = true;
-      }
-
-      if (millis() - timePastCombustion >= 30 && currentData.combustionPressure >= 12.2)
-      { 
-        stop();
-        combustionPressureGrwoth = false;
-      }
-    }
-    else combustionPressureGrwoth = false;
-
-    if (currentData.pressure >= 2.4)
-    {
-      if (!pressureGrowth)
-      {
-        timePast = millis();
-        pressureGrowth = true;
-      }
-
-      if (millis() - timePast >= 30 && currentData.pressure >= 2.4)
-      {
-        stop();
-        pressureGrowth = false;
-      }
-    }
-
-    incomingByte = Serial1.read();
-    if (incomingByte != 'O')
-    {
-      if (millis() - lastAttempt >= 100) 
-      {
-        lastAttempt = millis();
-        stop();
-      }
-    }
-
-    timeSinceIngnition = millis();
-    if (millis() - timeSinceIngnition == 30000)
-    {
-      stop();
-    }
-
-    vTaskDelay(5 / portTICK_PERIOD_MS); 
-  }
-}
-
 void loop() {
-  currentData = sendTelemetry();
-  buttonStandpoint = Serial.read();
-  if (buttonStandpoint == 'S')
-  {
-    currentState = STATE_IGNITION;
-  }
-
-  if (abortActivated == true)
-  {
-    currentState = STATE_ABORT;
-  }
-
-  if (incomingByte != 'O')
-  {
-    if (millis() - lastAttempt >= 500) 
-    {
-      lastAttempt = millis();
-      currentStatus = COMMUNICATION_LOST;
-    }
-  }
-  else currentStatus = COMMUNICATION_ESTABLISHED;
-
-  vTaskDelay(10 / portTICK_PERIOD_MS);
+  //vTaskDelay(10 / portTICK_PERIOD_MS);
 }
 
